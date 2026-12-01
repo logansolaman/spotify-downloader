@@ -53,8 +53,27 @@ As common issues or questions are encountered solutions will be added to this gu
 
 ??? "AudioProviderError: YT-DLP download error"
 
-    This can happen when Deno is not installed. spotDL uses yt-dlp for YouTube downloads, and some
-    videos require Deno to download successfully, including videos marked as "made for kids".
+    This is spotDL's general "the audio would not download" message. It used to
+    print only the song address, which said nothing about the cause; it now also
+    prints the reason underneath it, like this:
+
+    ```
+    AudioProviderError: YT-DLP download error - https://music.youtube.com/watch?v=...
+    (caused by: ExtractorError: Sign in to confirm you're not a bot)
+    ```
+
+    Read the `(caused by: ...)` part: it is the real answer. The common ones are:
+
+    | What it says | What it means | What to do |
+    | --- | --- | --- |
+    | `Sign in to confirm you're not a bot` | YouTube wants a signed-in session for this address | retried automatically; if it keeps happening, pass cookies with `--cookie-file` (see `--help`) |
+    | `HTTP Error 403: Forbidden` | YouTube refused the media address it just handed out | retried once automatically; usually succeeds on the second try |
+    | `Video unavailable`, `Private video`, `members-only`, `age-restricted` | the video itself cannot be played without an account | nothing to fix; spotDL records it and carries on to the next song |
+    | `Requested format is not available` | no downloadable audio stream exists for that video | usually permanent; try another song or a newer spotDL |
+
+    This can also happen when Deno is not installed. spotDL uses yt-dlp for
+    YouTube downloads, and some videos require Deno to download successfully,
+    including videos marked as "made for kids".
 
     ### Error Message
 
@@ -70,6 +89,9 @@ As common issues or questions are encountered solutions will be added to this gu
 
     If you prefer a system-wide Deno install, follow the
     [official Deno installation guide](https://docs.deno.com/runtime/getting_started/installation/).
+
+    Note that a failed song never stops the list: spotDL records it, moves on,
+    and prints a count at the end. Run with `--print-errors` to list every one.
 
 ??? "HTTP Error 404"
 

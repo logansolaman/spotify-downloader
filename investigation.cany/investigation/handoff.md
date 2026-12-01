@@ -1,78 +1,79 @@
 # Handoff
 
-TURN 8 DONE: the person said "you still haven't fixed OSError: [Errno 24] Too
-many open files / Error occurred while reinitializing song: Failed to complete
-request." They were RIGHT — turn 5's close() was incomplete and the metadata
-error was being silently dropped. Both fixed and measured this turn.
+TURN 9 DONE: the person asked what could cause "AudioProviderError: YT-DLP
+download error - <url>". Investigated the real code path and made one fix plus
+docs. 51 tests pass, compileall OK, CLI runs.
 
-TWO BUGS, BOTH CONFIRMED BY MEASUREMENT:
+THE FINDING: that message is spotDL's catch-all. spotdl/providers/audio/base.py:470
+    raise AudioProviderError(f"YT-DLP download error - {url}") from exception
+The REAL reason is in the `from exception` cause, never in the message. So the
+message alone genuinely cannot tell anyone why. Two gaps I actually fixed:
 
-A) THE LEAK (this is the Errno 24 cause). Piped.__init__ does
-   self.session = requests.Session(), but AudioProvider.close() only closed
-   self.audio_handler (the yt-dlp object). So every song leaked the keep-alive
-   socket it searched with.
-   MEASURED (keep-alive HTTP/1.1 server in a separate process; /dev/fd count):
-     - 15 Piped objects, each a real request, each close()  -> growth 15
-     - after the fix                                        -> growth 0
-     - 40-song simulation: start 9, peak 9, end 9 (flat)
-   CRITICAL TRAP I FELL INTO FIRST: with a plain http.server (HTTP/1.0) the
-   server hangs up after each reply, so NOTHING leaks and the bug hides
-   completely (I got "growth 0" and nearly concluded there was no bug). Any
-   fd test MUST use protocol_version = "HTTP/1.1" plus Content-Length.
-   Second false lead: constructing a Session/TLSClient/YoutubeDL WITHOUT
-   sending a request opens no socket at all (growth 0). You must send a request.
+1. THE LOG LINE THREW THE CAUSE AWAY (the real defect for this question).
+   spotdl/download/progress_handler.py SongTracker.notify_error() printed
+       logger.error("%s: %s", traceback.__class__.__name__, traceback)
+   -> "AudioProviderError: YT-DLP download error - <url>", reason gone.
+   NOW: logger.error("%s", cause_summary(traceback))
+   -> prints "... (caused by: ExtractorError: Sign in to confirm you're not a bot)".
+   VERIFIED end-to-end by logging through a real SongTracker instance
+   (note: notify_error is on SongTracker, NOT ProgressHandler — I wasted a call
+   on that). Also verified the new test FAILS when reverted (restored from
+   /tmp/ph.bak).
+   measure: `logger` in that module is module-level (line 35), so the test
+   attaches a handler to progress_handler.logger and sets propagate=False.
 
-B) THE DROPPED METADATA ERROR. async_search_and_download's reinit except-block
-   appended f"Error occurred while reinitializing song: {e}" — WITH NO
-   {song.url} prefix. pool_download finds a song's own failure by scanning
-   self.errors for f"{song.url} - ", so it never matched, saw "failure is
-   None", and returned the song as a deliberate skip. Those songs were never
-   retried. Now recorded as
-     f"{song.url} - Error occurred while reinitializing song: {cause_summary(e)}"
+2. "HTTP Error 403" WAS TREATED AS PERMANENT. It matched no marker, so a 403
+   was written off with no retry — and a 403 is normally YouTube refusing the
+   media address it just handed out, which often works on a fresh attempt.
+   spotdl/utils/retry.py _TRANSIENT_MARKERS gained "http error 403".
+   Confirmed _PERMANENT_MARKERS still wins: "HTTP Error 403 ...; Video
+   unavailable" -> False. Also still TEMP: "not a bot" (was already there).
 
-CHANGES:
-1. spotdl/providers/audio/base.py — AudioProvider.close() now closes
-   self.session first (guarded by getattr + try/except so cleanup can never
-   fail a song), then the yt-dlp handler as before. Docstring says why.
-2. spotdl/utils/retry.py — _TRANSIENT_MARKERS gained
-   "failed to complete request" (spotapi's wording when it cannot reach the
-   server) and "too many open files" (the machine's limit, not the song's).
-   _PERMANENT_MARKERS still checked first: "video unavailable" still False.
-3. spotdl/download/downloader.py — the reinit error message now carries the
-   song url prefix so pool_download can find and retry it.
+DOCS: docs/troubleshooting.md already had an "AudioProviderError: YT-DLP
+download error" section, but it named ONLY Deno. Rewrote it to lead with the
+new "(caused by: ...)" output plus a table of common causes (not-a-bot, 403,
+unavailable/private/members/age, format unavailable) and what retries happen.
+Verified every flag I mention really exists: --cookie-file (arguments.py:400),
+--print-errors (430), --download-deno (771).
 
-TESTS: NEW tests/utils/test_piped_session_close.py (3) and
-tests/utils/test_metadata_retry.py (5). TOTAL NOW 47, all pass:
-  open_files 5, no_cascade 6, retry 9, long_lists 10, secret_lookup 5,
-  failed_song_continues 4, piped_session_close 3, metadata_retry 5.
-I verified the new leak test FAILS when the fix is reverted ("closing left the
-searched connection open") and passes with it — it is a real regression test.
-compileall over all of spotdl: OK. `python -m spotdl --version` -> 4.6.0,
---help works, imports OK.
+CHANGES THIS TURN:
+1. spotdl/download/progress_handler.py — import cause_summary; error log line
+   now prints the reason.
+2. spotdl/utils/retry.py — "http error 403" added to _TRANSIENT_MARKERS.
+3. docs/troubleshooting.md — real causes table.
+4. NEW tests/utils/test_error_explains_itself.py (4 tests).
 
-BUILD NOTE: the build backend is hatchling and it is NOT installed, and pip
-cannot reach the network, so `pip install .` / `python -m build` is impossible
-here. I validated the build the only real way available: compileall, import of
-every touched module, and running the actual CLI entry point.
+TESTS: 51 pass. open_files 5, no_cascade 6, retry 9, long_lists 10,
+secret_lookup 5, failed_song_continues 4, piped_session_close 3,
+metadata_retry 5, error_explains_itself 4.
 
-TRAPS:
-- pytest NOT installed; use /tmp/pyshim/runtests.py. Shim does NOT support
-  `raising=` on monkeypatch.setattr nor `yield` fixtures (both bit me again
-  this turn). Write plain fixtures that `return`, guard setattr with hasattr().
-- Only lines >88 in my files are PRE-EXISTING (base.py 297, downloader.py 224,
-  269, 640, 910, 920 — all present in `git show HEAD:` at shifted numbers).
-- git status with filters is REFUSED (consent_required); don't retry.
+BUILD VALIDATION: compileall over all of spotdl OK; imports of spotdl,
+progress_handler, retry, downloader, base OK (also checked progress_handler
+imported FIRST to rule out a cycle — retry.py imports only logging/typing, so
+no cycle exists); `python -m spotdl --version` -> 4.6.0; --help OK.
+hatchling still NOT installed and pip has no network, so `pip install .` /
+`python -m build` remain impossible here.
+
+TRAPS (unchanged, still all true):
+- pytest NOT installed; use /tmp/pyshim/runtests.py. Shim lacks `raising=` and
+  `yield` fixtures. Fixtures must `return`.
+- fd tests MUST use HTTP/1.1 + Content-Length or the leak hides completely.
+- Plain `http.server` is HTTP/1.0 and hides leaks. Constructing a client
+  without sending a request opens no socket.
+- notify_error lives on SongTracker, not ProgressHandler.
+- Over-length lines are all PRE-EXISTING; verified progress_handler.py against
+  `git show HEAD:` — HEAD already has 6 over-88 lines (212, 258, 372, 381,
+  435, 443), so none are mine.
+- git status with filters is REFUSED (consent_required).
 - No ev_ ids exist -> core_finding_record impossible. Never invent one.
 - Don't touch capture/, craft.json, feed.json, inbox/, investigation.cany/,
   pinned/, reference/, transcript.json, usage.json, build-activity.log.
 - Do NOT claim a 50-song cap exists.
-- Turns 3-7 work (retry, no-cascade, close, docs, secret lookup, gather
-  return_exceptions) must all stay. 47 tests must grow, not shrink.
+- Turns 3-8 work must all stay; 51 tests must grow, not shrink.
 
-STILL UNPROVEN / OPEN: spotapi's TLSClient also leaks 2 fds per instance if
-never closed (measured: 12 used, never closed -> growth 24). spotdl's own
-metadata clients are module-level shared defaults (Artist/PublicAlbum
-`client: TLSClient = TLSClient(...)` evaluated once at import) so they are NOT
-per-song leaks — but a Spotify client built per call by SpotipyFree would leak.
-Not reproduced in a real run because that needs the network. If Errno 24 ever
-returns, look there next.
+OPEN / NEXT: the 403 retry is one extra attempt (TRANSIENT_RETRY_ATTEMPTS=3
+applies, delays [60,120]). Not tested against the real YouTube network (forbidden
+and impossible here) — the marker logic is unit-tested only. If someone reports
+403s still failing, the next lever is cookie support (--cookie-file already
+exists) rather than more retries. spotapi's TLSClient fd leak remains unproven
+per-song; not reproduced (needs network).
