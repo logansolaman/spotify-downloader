@@ -61,6 +61,20 @@ _TRANSIENT_MARKERS = (
     "unable to download video data",
     "unable to connect",
     "unable to extract",
+    # The Spotify metadata client says this when every one of its attempts
+    # failed to reach the server (spotapi: "Failed to complete request.").
+    # That is a network problem, not a song that has gone away.
+    "failed to complete request",
+    # Running out of file handles is the machine's limit, not the song's fault.
+    # Sockets are now handed back as each song ends, so a wait and a retry can
+    # succeed where it used to fail for good.
+    "too many open files",
+    # YouTube answers 403 when it rejects the media address it just handed out.
+    # That is often momentary (a stale or signed-address problem) and the next
+    # attempt usually gets a fresh one, so it is worth one retry rather than
+    # being written off. The permanent list still wins: "video unavailable"
+    # arrives together with it and settles the question.
+    "http error 403",
 )
 
 # Errors that will fail again no matter how long we wait. Checked first, so a

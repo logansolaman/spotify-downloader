@@ -22,6 +22,7 @@ from rich.style import StyleType
 from rich.text import Text
 
 from spotdl.types.song import Song
+from spotdl.utils.retry import cause_summary
 from spotdl.utils.static import BAD_CHARS
 
 __all__ = [
@@ -428,7 +429,11 @@ class SongTracker:
         if logger.getEffectiveLevel() == logging.DEBUG:
             logger.exception(message)
         else:
-            logger.error("%s: %s", traceback.__class__.__name__, traceback)
+            # Print the reason, not just its name. The downloader wraps the real
+            # yt-dlp error in a general one ("YT-DLP download error - <url>"),
+            # so printing only that hid why the song failed and left nothing to
+            # act on. cause_summary keeps the words underneath.
+            logger.error("%s", cause_summary(traceback))
 
     def notify_searching(self) -> None:
         """

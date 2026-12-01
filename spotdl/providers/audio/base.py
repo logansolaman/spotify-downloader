@@ -151,7 +151,20 @@ class AudioProvider:
         these per song, and every one that is left open uses another file; on
         a big enough list that ends in "OSError: [Errno 24] Too many open
         files". Closing hands them back as soon as the song is done.
+
+        Providers that make their own requests (Piped) hold a second, separate
+        pool in `self.session`. Closing only the yt-dlp handler left that one
+        open, so each song still leaked the connection it searched with; it is
+        closed here too.
         """
+
+        session = getattr(self, "session", None)
+        if session is not None:
+            try:
+                session.close()
+            except Exception as exception:  # pylint: disable=broad-except
+                # Cleaning up must never turn a finished song into a failure.
+                logger.debug("Could not close the provider session: %s", exception)
 
         handler = getattr(self, "audio_handler", None)
         if handler is None:

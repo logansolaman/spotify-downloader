@@ -603,8 +603,14 @@ class Downloader:
                 song = await loop.run_in_executor(None, reinit_song, song)
 
             except Exception as e:
+                # Recorded against this song's url, like every other failure:
+                # pool_download finds a song's own error by that prefix, and a
+                # message without it is never retried.
                 logger.error("Error occurred while reinitializing song: %s", e)
-                self.errors.append(f"Error occurred while reinitializing song: {e}")
+                self.errors.append(
+                    f"{song.url} - Error occurred while reinitializing song:"
+                    f" {cause_summary(e)}"
+                )
                 return song, None
 
         # Create the output file path
