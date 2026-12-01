@@ -233,6 +233,43 @@ spotdl web
 By default, the web UI downloads files to a special directory, to overwrite this behavior
 add option `--web-use-output-dir`, which will make output directory follow `--output`
 
+### The download queue
+
+The web UI has a queue at `/queue`, so you can line up several playlists, albums
+or artists and let them download one after another instead of waiting for each
+one to finish before pasting the next address.
+
+- Type a Spotify address into the box and press **Queue it**. The job is added
+  and starts as soon as the one before it finishes. Only one download runs at a
+  time, so a long list doesn't swamp your connection.
+- The page shows four counts (waiting, downloading, done, failed) and a row per
+  job with how many of its songs are finished.
+- **Remove** takes a job out of the queue. **Clear finished** tidies away the
+  jobs that are done, leaving anything still waiting alone.
+- The queue is saved on disk, so closing the server or restarting your computer
+  doesn't lose it. A job that was downloading when the server stopped goes back
+  to waiting and is tried again next time.
+- Adding the same address twice while the first is still waiting does nothing
+  twice over — you get the job you already have.
+
+The queue lives in `queue.json` next to your config file (see
+[Config file location](#config-file-location)). It is plain JSON, so you can read
+it, and you can delete it if you want to start from nothing.
+
+### Which playlists are already downloaded
+
+Under the queue is **Playlists already downloaded**. Once a playlist has been
+through the queue, spotDL writes down every song address it held and which of
+them came back. That makes it possible to see at a glance:
+
+- how many of a playlist's songs are downloaded (for example `42 / 57`),
+- whether the playlist is complete,
+- which song addresses are still missing.
+
+This is separate from `--archive`. The archive stops spotDL downloading a song
+it has already downloaded anywhere; the playlist list answers the different
+question of *which playlists are finished*. Both can be used at once.
+
 ## Config file
 
 ### Config file location
