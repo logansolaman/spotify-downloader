@@ -1,17 +1,16 @@
 # Brief
 
-**Question:** Can spotDL's localhost web portal queue downloads, keep the queue on disk, and remember which playlists are already downloaded?
+**Question:** Why does one error make the rest of the songs in a download run fail with "Error occurred while reinitializing song: Failed to complete request."?
 
-**Purpose:** They want to line up several playlists on the local portal instead of pasting one address at a time, and to see at a glance which playlists are finished.
+**Purpose:** They see a cascading failure in real runs and want the cause fixed, not just explained.
 
 **Targets:**
 - /Users/logan/Documents/GitHub/spotify-downloader
 
 **Constraints:**
-- Do not run anything that hits the real YouTube or Spotify network
+- Do not hit the real YouTube or Spotify network
 - Edit in place; change only the files this request needs
 - Never claim a 50-song cap exists
-- Extend the existing spotdl web portal, do not build a second server
-- Turn 3-9 work must not regress; the test count must grow, never shrink
+- Turns 3-10 work must not regress; 71 tests must grow, never shrink
 
-**Done when:** A localhost queue page that adds, lists, removes and clears jobs, a queue stored on disk that survives restarts, and a record of which playlists are already downloaded with what is still missing - all verified by tests and a real local server run.
+**Done when:** The real code path that turns one failure into many is identified, and a fix is verified by tests that fail without it.
