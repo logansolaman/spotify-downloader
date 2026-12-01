@@ -32,6 +32,7 @@ from spotdl.utils.web import (
     app_state,
     get_client,
     get_current_state,
+    validate_search_term,
 )
 
 __all__ = [
@@ -220,6 +221,12 @@ def queue_add(url: str, name: str = "") -> Dict[str, Any]:
     """
 
     try:
+        if not validate_search_term(url):
+            raise QueueError(
+                "That does not look like a Spotify playlist, album, artist or "
+                "track address."
+            )
+
         job = _queue().add(url=url, name=name)
     except QueueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
