@@ -394,6 +394,28 @@ class Downloader:
 
         return results
 
+    def close(self) -> None:
+        """Hand back every connection this downloader opened.
+
+        Each audio provider holds its own connection to the search service. A
+        downloader that is finished with must close them, or a program that
+        makes one per list slowly uses up the machine's allowance of open files
+        and ends in "OSError: [Errno 24] Too many open files".
+
+        This never raises: cleanup must not turn a finished download into a
+        failed one.
+        """
+
+        for provider in getattr(self, "audio_providers", []) or []:
+            close = getattr(provider, "close", None)
+            if not callable(close):
+                continue
+
+            try:
+                close()
+            except Exception:  # pylint: disable=broad-except
+                logger.debug("Could not close an audio provider cleanly")
+
     async def pool_download(self, song: Song) -> Tuple[Song, Optional[Path]]:
         """
         Run asynchronous task in a pool to make sure that all processes.

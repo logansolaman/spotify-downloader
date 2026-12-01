@@ -21,6 +21,8 @@ from spotdl.types.song import Song
 from spotdl.utils.config import get_spotdl_path
 from spotdl.utils.ffmpeg import FFMPEG_FORMATS
 from spotdl.utils.search import get_search_results
+from spotdl.utils.queue import DownloadQueue, QueueError
+from spotdl.utils.queue_worker import QueueWorker
 from spotdl.utils.web import Client, app_state, validate_search_term
 from spotdl.web.utils import Signals, datastar_response, handle_signals
 
@@ -29,6 +31,40 @@ __all__ = ["router"]
 router = APIRouter()
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "components")
+
+
+def get_queue() -> DownloadQueue:
+    """
+    The download queue for this server, read from disk on first use.
+
+    Kept on the application state so the page and the background worker share
+    one object, so a refresh shows the same jobs.
+    """
+
+    existing = getattr(app_state, "queue", None)
+    if existing is not None:
+        return existing
+
+    queue = DownloadQueue()
+    queue.load()
+    app_state.queue = queue
+
+    return queue
+
+
+def get_queue_worker() -> QueueWorker:
+    """
+    The background worker that runs queued downloads.
+    """
+
+    existing = getattr(app_state, "queue_worker", None)
+    if existing is not None:
+        return existing
+
+    worker = QueueWorker(get_queue())
+    app_state.queue_worker = worker
+
+    return worker
 
 
 # PATHS
@@ -69,6 +105,18 @@ async def downloads(request: Request):
         context={
             "__version__": __version__,
         },
+    )
+
+
+@router.get("/queue")
+async def queue_page(request: Request):
+    """
+    The local download queue and the playlists already downloaded.
+    """
+    return templates.TemplateResponse(
+        request=request,
+        name="queue.html.j2",
+        context={"__version__": __version__},
     )
 
 
@@ -359,6 +407,117 @@ async def gen_download(signals: Signals):
 
 
 # COMPONENTS
+
+
+@router.get("/client/queue/panel")
+@datastar_response
+async def handle_get_client_queue_panel(datastar_signals: ReadSignals):
+    """
+    The queue panel: what is queued and which playlists are already downloaded.
+
+    Sent once, then refreshed every second while the page is open so the state
+    stays current without the person having to reload.
+    """
+
+    app_state.logger.debug("Loading the queue panel...")
+
+    while True:
+        summary = get_queue_worker().status()
+        yield SSE.patch_elements(
+            templates.get_template("queue-panel.html.j2").render(
+                jobs=summary["jobs"],
+                counts=summary["counts"],
+                playlists=summary["playlists"],
+            )
+        )
+        await asyncio.sleep(1)
+
+
+@router.post("/client/queue/add")
+@datastar_response
+async def handle_post_client_queue_add(datastar_signals: ReadSignals):
+    """
+    Put the address typed into the box on the end of the queue.
+    """
+
+    signals = handle_signals(datastar_signals)
+    url = (signals.queue_url or "").strip()
+
+    if not url:
+        yield SSE.patch_elements(
+            '<p id="queue-add-status" class="text-sm text-error">'
+            "Enter a Spotify address first.</p>"
+        )
+        return
+
+    if not validate_search_term(url):
+        yield SSE.patch_elements(
+            '<p id="queue-add-status" class="text-sm text-error">'
+            "That does not look like a Spotify playlist, album, artist or track "
+            "address.</p>"
+        )
+        return
+
+    try:
+        job = get_queue().add(url=url)
+    except QueueError as error:
+        yield SSE.patch_elements(
+            f'<p id="queue-add-status" class="text-sm text-error">{error}</p>'
+        )
+        return
+
+    # Make sure something is working through the queue.
+    get_queue_worker().start()
+
+    app_state.logger.info("Queued %s as %s", url, job.job_id)
+
+    yield SSE.patch_elements(
+        f'<p id="queue-add-status" class="text-sm text-success">'
+        f"Queued {job.title}.</p>"
+    )
+
+
+@router.post("/client/queue/remove")
+@datastar_response
+async def handle_post_client_queue_remove(datastar_signals: ReadSignals):
+    """
+    Take the job the person clicked next to out of the queue.
+    """
+
+    signals = handle_signals(datastar_signals)
+    job_id = (signals.job_id or "").strip()
+
+    if job_id:
+        get_queue().remove(job_id)
+
+    summary = get_queue_worker().status()
+    yield SSE.patch_elements(
+        templates.get_template("queue-panel.html.j2").render(
+            jobs=summary["jobs"],
+            counts=summary["counts"],
+            playlists=summary["playlists"],
+        )
+    )
+
+
+@router.post("/client/queue/clear")
+@datastar_response
+async def handle_post_client_queue_clear(datastar_signals: ReadSignals):  # pylint: disable=unused-argument
+    """
+    Forget every finished job.
+    """
+
+    cleared = get_queue().clear_finished()
+    app_state.logger.info("Cleared %d finished jobs", cleared)
+
+    summary = get_queue_worker().status()
+    yield SSE.patch_elements(
+        templates.get_template("queue-panel.html.j2").render(
+            jobs=summary["jobs"],
+            counts=summary["counts"],
+            playlists=summary["playlists"],
+        )
+    )
 
 
 @router.get("/client/component/settings-content")

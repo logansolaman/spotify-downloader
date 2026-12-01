@@ -23,6 +23,8 @@ from spotdl.utils.config import get_spotdl_path
 from spotdl.utils.ffmpeg import FFMPEG_FORMATS
 from spotdl.utils.github import RateLimitError, get_latest_version, get_status
 from spotdl.utils.search import get_search_results
+from spotdl.utils.queue import DownloadQueue, QueueError
+from spotdl.utils.queue_worker import QueueWorker
 from spotdl.utils.web import (
     WEB_EDITABLE_SETTINGS,
     ApplicationState,
@@ -45,6 +47,38 @@ router = APIRouter()
 # Client ids are used in session directory names, so keep them path-safe.
 # The web UI generates UUIDs.
 CLIENT_ID_REGEX = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _queue() -> DownloadQueue:
+    """The queue for this server, loaded from disk on first use.
+
+    The queue lives in the application state so that the portal and the
+    background worker share one object, and so that a page refresh sees the
+    same jobs.
+    """
+
+    existing = getattr(app_state, "queue", None)
+    if existing is not None:
+        return existing
+
+    queue = DownloadQueue()
+    queue.load()
+    app_state.queue = queue
+
+    return queue
+
+
+def _queue_worker() -> QueueWorker:
+    """The background worker that runs queued downloads."""
+
+    existing = getattr(app_state, "queue_worker", None)
+    if existing is not None:
+        return existing
+
+    worker = QueueWorker(_queue())
+    app_state.queue_worker = worker
+
+    return worker
 
 
 # @router.websocket("/api/ws")
@@ -145,6 +179,11 @@ async def shutdown_event():
     Called when the server is shutting down.
     """
 
+    # Let the queue finish the song it is on, then stop.
+    queue_worker = getattr(app_state, "queue_worker", None)
+    if queue_worker is not None:
+        queue_worker.stop()
+
     if (
         not app_state.web_settings["keep_sessions"]
         and not app_state.web_settings["web_use_output_dir"]
@@ -153,6 +192,88 @@ async def shutdown_event():
         sessions_dir = Path(get_spotdl_path(), "web/sessions")
         if sessions_dir.exists():
             shutil.rmtree(sessions_dir)
+
+
+@router.get("/api/queue")
+def queue_status() -> Dict[str, Any]:
+    """
+    The download queue, what it is doing, and which playlists are done.
+
+    ### Returns
+    - the jobs, counts by state, and the playlist record.
+    """
+
+    return _queue_worker().status()
+
+
+@router.post("/api/queue/add")
+def queue_add(url: str, name: str = "") -> Dict[str, Any]:
+    """
+    Put an address at the end of the download queue.
+
+    ### Arguments
+    - url: the Spotify playlist, album, artist or track address.
+    - name: a readable name, when one is already known.
+
+    ### Returns
+    - the job that was added (or the one already waiting for it).
+    """
+
+    try:
+        job = _queue().add(url=url, name=name)
+    except QueueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    # Start working if nothing is running.
+    _queue_worker().start()
+
+    return job.to_dict()
+
+
+@router.post("/api/queue/remove")
+def queue_remove(job_id: str) -> Dict[str, Any]:
+    """
+    Take one job out of the queue.
+    """
+
+    removed = _queue().remove(job_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="no such job")
+
+    return {"removed": job_id}
+
+
+@router.post("/api/queue/clear")
+def queue_clear() -> Dict[str, Any]:
+    """
+    Forget every job that is finished.
+
+    ### Returns
+    - how many were cleared.
+    """
+
+    return {"cleared": _queue().clear_finished()}
+
+
+@router.get("/api/queue/playlists")
+def queue_playlists() -> List[Dict[str, Any]]:
+    """
+    Every playlist that has been downloaded, and how much of it is done.
+    """
+
+    return _queue().playlists_summary()
+
+
+@router.get("/api/queue/playlist")
+def queue_playlist(url: str) -> Dict[str, Any]:
+    """
+    How much of one playlist is downloaded.
+
+    ### Arguments
+    - url: the playlist address.
+    """
+
+    return _queue().playlist_progress(url)
 
 
 @router.get("/api/songs/search", response_model=None)

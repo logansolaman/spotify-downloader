@@ -1,0 +1,143 @@
+<div id="queue-panel" data-on-load="@get('/client/queue/panel')">
+
+    <!-- What is happening right now -->
+    <div class="stats stats-vertical sm:stats-horizontal bg-base-200 shadow m-2 w-auto">
+        <div class="stat">
+            <div class="stat-title">Waiting</div>
+            <div class="stat-value text-xl" id="queue-waiting">{{ counts.get('pending', 0) }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-title">Downloading</div>
+            <div class="stat-value text-xl" id="queue-running">{{ counts.get('running', 0) }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-title">Done</div>
+            <div class="stat-value text-xl text-success" id="queue-done">{{ counts.get('done', 0) }}</div>
+        </div>
+        <div class="stat">
+            <div class="stat-title">Failed</div>
+            <div class="stat-value text-xl text-error" id="queue-failed">{{ counts.get('failed', 0) }}</div>
+        </div>
+    </div>
+
+    {% if not jobs %}
+    <div class="alert alert-info shadow-lg m-2">
+        <span>Nothing queued yet. Add a Spotify address above to begin.</span>
+    </div>
+    {% else %}
+    <div class="card card-bordered bg-base-100 shadow-lg card-compact m-2">
+        <div class="card-body">
+            <h2 class="card-title">In the queue</h2>
+            <div class="overflow-x-auto">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>What</th>
+                            <th>State</th>
+                            <th>Downloaded</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for job in jobs %}
+                        <tr id="job-{{ job.job_id }}">
+                            <td>
+                                <div class="font-bold">{{ job.title }}</div>
+                                <div class="text-xs opacity-60">{{ job.url }}</div>
+                            </td>
+                            <td>
+                                {% if job.status == 'pending' %}
+                                <span class="badge badge-ghost">waiting</span>
+                                {% elif job.status == 'running' %}
+                                <span class="badge badge-primary badge-outline">
+                                    downloading
+                                </span>
+                                {% elif job.status == 'done' %}
+                                <span class="badge badge-success">done</span>
+                                {% else %}
+                                <span class="badge badge-error">failed</span>
+                                {% endif %}
+                                {% if job.error %}
+                                <div class="text-xs text-error">{{ job.error }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if job.song_count %}
+                                {{ job.downloaded }} / {{ job.song_count }}
+                                {% if job.failed %}
+                                <span class="text-xs text-error">({{ job.failed }} failed)</span>
+                                {% endif %}
+                                {% else %}
+                                <span class="opacity-50">-</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                <button class="btn btn-ghost btn-xs"
+                                    data-on-click="$job_id = '{{ job.job_id }}'; @post('/client/queue/remove')">
+                                    <iconify-icon icon="clarity:trash-line"
+                                        style="font-size: 16px"></iconify-icon>
+                                </button>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-actions justify-end">
+                <button class="btn btn-sm btn-ghost" data-on-click="@post('/client/queue/clear')">
+                    Clear finished
+                </button>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Which playlists are already downloaded -->
+    <div class="card card-bordered bg-base-100 shadow-lg card-compact m-2">
+        <div class="card-body">
+            <h2 class="card-title">Playlists already downloaded</h2>
+            {% if not playlists %}
+            <p class="text-sm opacity-70">
+                Nothing here yet. Once a playlist finishes, its progress is kept
+                here so you can tell what is done.
+            </p>
+            {% else %}
+            <div class="overflow-x-auto">
+                <table class="table table-sm">
+                    <thead>
+                        <tr>
+                            <th>Playlist</th>
+                            <th>Downloaded</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for list in playlists %}
+                        <tr>
+                            <td>
+                                <div class="font-bold">{{ list.name or list.url }}</div>
+                                <div class="text-xs opacity-60">{{ list.url }}</div>
+                            </td>
+                            <td>
+                                {{ list.downloaded }} / {{ list.song_count }}
+                                {% if list.complete %}
+                                <span class="badge badge-success badge-sm">complete</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if not list.complete %}
+                                <span class="badge badge-warning badge-sm">
+                                    {{ list.song_count - list.downloaded }} left
+                                </span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+</div>

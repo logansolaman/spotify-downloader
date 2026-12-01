@@ -1,0 +1,41 @@
+{% extends "base.html.j2" %}
+
+{% block content %}
+
+<div class="min-h-screen m-2">
+    <div class="m-4">
+        <h1 class="text-xl font-bold">Download queue</h1>
+        <p class="text-sm opacity-70">
+            Add a playlist, album, artist or track address. Downloads run one at a
+            time and carry on where they left off if you close the page.
+        </p>
+    </div>
+
+    <!-- Add something to the queue -->
+    <div class="card card-bordered bg-base-100 shadow-lg card-compact m-4">
+        <div class="card-body">
+            <h2 class="card-title">Add to the queue</h2>
+            <div class="flex flex-col sm:flex-row gap-2">
+                <input id="queue-url" type="text" placeholder="https://open.spotify.com/playlist/..."
+                    class="input input-bordered w-full" data-bind="queue_url" />
+                <button id="queue-add" class="btn btn-primary"
+                    data-on-click="@post('/client/queue/add')">
+                    <iconify-icon icon="clarity:plus-line" style="font-size: 20px"></iconify-icon>
+                    Queue it
+                </button>
+            </div>
+            <p id="queue-add-status" class="text-sm opacity-70"></p>
+        </div>
+    </div>
+
+    <!-- The queue itself, kept up to date by the server -->
+    <div class="m-4">
+        <div id="queue-panel" data-on-load="@get('/client/queue/panel')">
+            <div class="alert m-2">
+                <span>Loading the queue...</span>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% endblock content %}

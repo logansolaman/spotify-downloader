@@ -405,6 +405,9 @@ class ApplicationState:
     downloader_settings: DownloaderOptions
     clients: Dict[str, Client] = {}
     logger: logging.Logger
+    # The download queue and the worker that runs it, created on first use.
+    queue: Any = None
+    queue_worker: Any = None
 
 
 app_state: ApplicationState = ApplicationState()
