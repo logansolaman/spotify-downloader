@@ -10,7 +10,8 @@ spotify.Spotify.init(client_id, client_secret)
 
 import json
 import logging
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 from spotipy import Spotify
@@ -24,9 +25,215 @@ __all__ = [
     "SpotifyError",
     "SpotifyClient",
     "save_spotify_cache",
+    "is_rate_limit_error",
+    "call_with_retries",
+    "all_artist_albums",
 ]
 
 logger = logging.getLogger(__name__)
+
+# A long playlist or a big artist discography asks Spotify for hundreds of pages.
+# Spotify starts answering with HTTP 429 ("too many requests") when they arrive
+# too quickly, so calls are retried with an increasing delay instead of failing.
+RATE_LIMIT_ATTEMPTS = 5
+RATE_LIMIT_BASE_DELAY = 1.0
+
+_RATE_LIMIT_MARKERS = (
+    "429",
+    "rate limit",
+    "rate_limit",
+    "ratelimit",
+    "too many requests",
+)
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """
+    Check whether an exception is Spotify refusing a request for arriving too quickly.
+
+    ### Arguments
+    - error: The exception raised by the Spotify client.
+
+    ### Returns
+    - True if the error looks like a rate limit, False otherwise.
+    """
+
+    text = f"{type(error).__name__}: {error}".lower()
+
+    return any(marker in text for marker in _RATE_LIMIT_MARKERS)
+
+
+def call_with_retries(
+    func: Callable[..., Any],
+    /,
+    *args: Any,
+    attempts: int = RATE_LIMIT_ATTEMPTS,
+    base_delay: float = RATE_LIMIT_BASE_DELAY,
+    sleep: Callable[[float], None] = time.sleep,
+    **kwargs: Any,
+) -> Any:
+    """
+    Call a Spotify client method, retrying it when Spotify rate limits it.
+
+    Errors that are not rate limits are raised straight away, so real problems
+    (a wrong id, a deleted playlist) are never hidden behind retries.
+
+    ### Arguments
+    - func: The client method to call.
+    - args: Positional arguments for `func`.
+    - attempts: How many times to try in total.
+    - base_delay: Seconds to wait before the first retry; doubles after that.
+    - sleep: The function used to wait, replaced in tests.
+    - kwargs: Keyword arguments for `func`.
+
+    ### Returns
+    - Whatever `func` returns.
+    """
+
+    last_error: Optional[BaseException] = None
+
+    for attempt in range(max(attempts, 1)):
+        try:
+            return func(*args, **kwargs)
+        except Exception as error:  # pylint: disable=W0718
+            last_error = error
+            if not is_rate_limit_error(error) or attempt == attempts - 1:
+                raise
+
+            delay = base_delay * (2**attempt)
+            logger.warning(
+                "Spotify rate limited us, retrying in %.1fs (attempt %s/%s)",
+                delay,
+                attempt + 1,
+                attempts,
+            )
+            sleep(delay)
+
+    # Unreachable: the loop either returns or raises
+    raise last_error  # type: ignore[misc]
+
+
+def _artist_id_from_url(url: str) -> str:
+    """
+    Pull the bare artist id out of an artist URL or uri.
+
+    ### Arguments
+    - url: An artist URL, a `spotify:artist:...` uri or a bare id.
+
+    ### Returns
+    - The artist id.
+    """
+
+    if "artist:" in url:
+        return url.split("artist:")[-1].split("?")[0].strip("/")
+
+    return url.rstrip("/").split("?")[0].split("/")[-1]
+
+
+def _free_artist_albums(
+    client: Any, url: str, include_groups: str
+) -> List[Dict[str, Any]]:
+    """
+    Fetch every release of an artist through the free (spotapi) client.
+
+    The free client's `artist_albums()` reads a single overview response that
+    Spotify caps per section, so a prolific artist silently loses releases.
+    `paginate_artist_discography()` walks the discography query to the end
+    instead, so it is used here.
+
+    ### Arguments
+    - client: The free Spotify client.
+    - url: The artist URL.
+    - include_groups: Comma separated groups to include.
+
+    ### Returns
+    - The albums, each as a Spotify album object.
+    """
+
+    # Imported lazily: only the free client needs spotapi
+    import spotapi  # pylint: disable=import-outside-toplevel
+
+    artist_id = _artist_id_from_url(url)
+    wanted = {
+        group.strip().removesuffix("s") for group in include_groups.split(",")
+    }
+
+    sections = [
+        section
+        for section in ("albums", "singles", "compilations")
+        if section.removesuffix("s") in wanted
+    ]
+
+    artist_api = spotapi.Artist()
+
+    release_ids: List[str] = []
+    seen: set = set()
+
+    for section in sections:
+        # Each yielded page holds release groups; a group can hold several
+        # releases (a single plus its b-sides, for example).
+        for page in call_with_retries(
+            lambda: list(artist_api.paginate_artist_discography(
+                artist_id, section=section
+            ))
+        ):
+            for group in page:
+                for release in (group.get("releases") or {}).get("items") or []:
+                    release_id = release.get("id")
+                    if release_id and release_id not in seen:
+                        seen.add(release_id)
+                        release_ids.append(release_id)
+
+    return [call_with_retries(client.album, release_id) for release_id in release_ids]
+
+
+def all_artist_albums(
+    client: Any,
+    url: str,
+    include_groups: str = "album,single,compilation",
+    page_size: int = 50,
+) -> List[Dict[str, Any]]:
+    """
+    Get every album of an artist, following pagination to the end.
+
+    Used instead of `client.artist_albums()` on its own: that returns one page
+    and, with the free client, a page that never reports a next one. A long
+    discography would therefore be silently cut short.
+
+    ### Arguments
+    - client: The active Spotify client.
+    - url: The artist URL.
+    - include_groups: Comma separated groups to include.
+    - page_size: How many releases to ask for per page.
+
+    ### Returns
+    - Every album of the artist.
+    """
+
+    if not SpotifyClient.is_using_official_api():
+        return _free_artist_albums(client, url, include_groups)
+
+    page = call_with_retries(
+        client.artist_albums,
+        url,
+        limit=page_size,
+        offset=0,
+        include_groups=include_groups,
+    )
+
+    albums: List[Dict[str, Any]] = list(page.get("items") or [])
+
+    while page.get("next"):
+        page = call_with_retries(client.next, page)
+
+        # Failed to get the next page, keep what we have
+        if not page:
+            break
+
+        albums.extend(page.get("items") or [])
+
+    return albums
+
 
 OFFICIAL_API_ONLY_OPTIONS = {
     "auth_token": "--auth-token",

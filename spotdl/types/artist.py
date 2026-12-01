@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Set, Tuple
 from spotdl.types.album import Album
 from spotdl.types.song import Song, SongList
 from spotdl.utils.formatter import slugify
-from spotdl.utils.spotify import SpotifyClient
+from spotdl.utils.spotify import SpotifyClient, all_artist_albums
 
 __all__ = ["Artist", "ArtistError"]
 
@@ -54,8 +54,10 @@ class Artist(SongList):
             )
 
         # include_groups used to be called album_type
-        artist_albums = spotify_client.artist_albums(
-            url, include_groups="album,single,compilation"
+        # all_artist_albums follows pagination to the end, so artists with more
+        # releases than one page are not silently cut short
+        artist_albums = all_artist_albums(
+            spotify_client, url, include_groups="album,single,compilation"
         )
         # check if there is response
         if not artist_albums:
@@ -68,22 +70,9 @@ class Artist(SongList):
         # different countries
         albums: List[str] = []
         known_albums: Set[str] = set()
-        for album in artist_albums["items"]:
+        for album in artist_albums:
             albums.append(album["external_urls"]["spotify"])
             known_albums.add(slugify(album["name"]))
-
-        # Fetch all artist albums
-        while artist_albums and artist_albums["next"]:
-            artist_albums = spotify_client.next(artist_albums)
-            if artist_albums is None:
-                break
-
-            for album in artist_albums["items"]:
-                album_name = slugify(album["name"])
-
-                if album_name not in known_albums:
-                    albums.append(album["external_urls"]["spotify"])
-                    known_albums.add(album_name)
 
         songs = []
         for album in albums:

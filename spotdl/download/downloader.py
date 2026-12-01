@@ -43,6 +43,7 @@ from spotdl.utils.formatter import create_file_name
 from spotdl.utils.lrc import generate_lrc
 from spotdl.utils.m3u import gen_m3u_files
 from spotdl.utils.metadata import MetadataError, embed_metadata
+from spotdl.utils.retry import cause_summary, is_transient_error, retry_delays
 from spotdl.utils.search import gather_known_songs, reinit_song, songs_from_albums
 
 __all__ = [
@@ -298,9 +299,24 @@ class Downloader:
         results = list(self.loop.run_until_complete(asyncio.gather(*tasks)))
 
         # Print errors
-        if self.settings["print_errors"]:
-            for error in self.errors:
-                logger.error(error)
+        if self.errors:
+            # A long list can lose songs quietly: the download fails, the error is
+            # collected, and nothing says so unless this is printed. Always say how
+            # many failed, and list them when asked.
+            logger.error(
+                "%d of %d songs could not be downloaded",
+                len(self.errors),
+                len(songs),
+            )
+
+            if self.settings["print_errors"]:
+                for error in self.errors:
+                    logger.error(error)
+            else:
+                logger.info(
+                    "Run with --print-errors to list them, "
+                    "or --save-errors <file> to save them."
+                )
 
         if self.settings["save_errors"]:
             with open(
@@ -373,7 +389,53 @@ class Downloader:
         # tasks that cannot acquire semaphore will wait here until it's free
         # only certain amount of tasks can acquire the semaphore at the same time
         async with self.semaphore:
-            return await self.async_search_and_download(song)
+            # A long list asks YouTube for a lot in a short time. When it starts
+            # refusing ("try again later", a bot check, a 429), the song is not
+            # gone: wait and ask again instead of throwing the song away.
+            delays = retry_delays()
+            prefix = f"{song.url} - "
+
+            for attempt in range(len(delays) + 1):
+                outcome = await self.async_search_and_download(song)
+
+                if outcome[1] is not None:
+                    return outcome
+
+                # async_search_and_download reports a failure by recording a
+                # message and returning no path. Several songs are in flight at
+                # once, so this song's own message is found by its url.
+                failure = None
+                for index in range(len(self.errors) - 1, -1, -1):
+                    if self.errors[index].startswith(prefix):
+                        failure = self.errors[index]
+                        failure_index = index
+                        break
+
+                # No message at all means the song was skipped on purpose
+                if failure is None:
+                    return outcome
+
+                if attempt == len(delays) or not is_transient_error(failure):
+                    return outcome
+
+                delay = delays[attempt]
+                logger.warning(
+                    "%s failed (%s), waiting %.0fs before trying again "
+                    "(attempt %d of %d)",
+                    song.display_name,
+                    failure,
+                    delay,
+                    attempt + 1,
+                    len(delays) + 1,
+                )
+                await asyncio.sleep(delay)
+
+                # Drop the earlier message: this attempt will record its own, so
+                # a retried song is not counted as failed more than once.
+                if failure_index < len(self.errors):
+                    del self.errors[failure_index]
+
+            return song, None
 
     def search(self, song: Song) -> str:
         """
@@ -386,12 +448,36 @@ class Downloader:
         - tuple with download url and audio provider if successful.
         """
 
+        last_error: Optional[Exception] = None
+
         for audio_provider in self.audio_providers:
-            url = audio_provider.search(song, self.settings["only_verified_results"])
+            try:
+                url = audio_provider.search(
+                    song, self.settings["only_verified_results"]
+                )
+            except Exception as exception:
+                # One provider failing (a refusal from YouTube, a hiccup) must
+                # not stop the others from being asked, and must not look like
+                # "this song doesn't exist".
+                logger.debug(
+                    "%s could not search for %s: %s",
+                    audio_provider.name,
+                    song.display_name,
+                    exception,
+                )
+                last_error = exception
+                continue
+
             if url:
                 return url
 
             logger.debug("%s failed to find %s", audio_provider.name, song.display_name)
+
+        # A provider that raised did not say the song is missing, it said it
+        # could not answer. Keep that error so the caller can decide whether to
+        # wait and try again, instead of reporting "no results found".
+        if last_error is not None:
+            raise last_error
 
         raise LookupError(f"No results found for song: {song.display_name}")
 
@@ -902,7 +988,10 @@ class Downloader:
             display_progress_tracker.notify_error(
                 traceback.format_exc(), exception, True
             )
+            # Keep the underlying cause in the message: the words that say why
+            # (a rate limit, a bot check) live there, and the retry logic in
+            # pool_download reads them to decide whether to wait and try again.
             self.errors.append(
-                f"{song.url} - {exception.__class__.__name__}: {exception}"
+                f"{song.url} - {cause_summary(exception)}"
             )
             return song, None

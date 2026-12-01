@@ -126,7 +126,22 @@ class AudioProvider:
                 shlex.split(yt_dlp_args), yt_dlp_options
             )
 
-        self.audio_handler = YoutubeDL(yt_dlp_options)
+        self.audio_handler = YoutubeDL(dict(yt_dlp_options))
+
+    def _discard_cached_extractors(self) -> None:
+        """
+        Throw away the per-site extractors yt-dlp keeps on the handler.
+
+        yt-dlp builds each site's extractor once and reuses it for every later
+        call. A call that fails half-way can leave that shared extractor
+        holding stale state, and because one handler serves every song, the
+        next song inherits it and fails with the same error. Dropping the
+        cached extractors means the next call starts clean.
+        """
+
+        cached = getattr(self.audio_handler, "_ies_instances", None)
+        if isinstance(cached, dict):
+            cached.clear()
 
     def get_results(self, search_term: str, **kwargs) -> List[Result]:
         """
@@ -153,9 +168,15 @@ class AudioProvider:
         - The number of views.
         """
 
-        data = self.get_download_metadata(url)
+        try:
+            data = self.get_download_metadata(url)
+        except AudioProviderError as exception:
+            # A view count only helps rank search results. If looking it up
+            # fails, the song should still download rather than be thrown away.
+            logger.debug("Could not get view count for %s: %s", url, exception)
+            return 0
 
-        return data["view_count"]
+        return data.get("view_count") or 0
 
     def search(self, song: Song, only_verified: bool = False) -> Optional[str]:
         """
@@ -406,6 +427,13 @@ class AudioProvider:
                 warn_if_deno_missing()
 
             logger.debug(exception)
+            # yt-dlp keeps each site's extractor on the handler and reuses it
+            # for every later song. A failure part-way through a call can
+            # leave that shared extractor holding stale state, which then
+            # makes every following song fail with the same error. Clear it
+            # so the next song starts from a clean extractor.
+            self._discard_cached_extractors()
+
             raise AudioProviderError(f"YT-DLP download error - {url}") from exception
 
         raise AudioProviderError(f"No metadata found for the provided url {url}")
