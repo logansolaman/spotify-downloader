@@ -143,6 +143,26 @@ class AudioProvider:
         if isinstance(cached, dict):
             cached.clear()
 
+    def close(self) -> None:
+        """
+        Release the sockets and files the downloader holds.
+
+        yt-dlp keeps a pool of open connections. A long run creates one of
+        these per song, and every one that is left open uses another file; on
+        a big enough list that ends in "OSError: [Errno 24] Too many open
+        files". Closing hands them back as soon as the song is done.
+        """
+
+        handler = getattr(self, "audio_handler", None)
+        if handler is None:
+            return
+
+        try:
+            handler.close()
+        except Exception as exception:  # pylint: disable=broad-except
+            # Cleaning up must never turn a finished song into a failure.
+            logger.debug("Could not close the audio handler: %s", exception)
+
     def get_results(self, search_term: str, **kwargs) -> List[Result]:
         """
         Get results from audio provider.

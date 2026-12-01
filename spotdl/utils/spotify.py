@@ -28,6 +28,7 @@ __all__ = [
     "is_rate_limit_error",
     "call_with_retries",
     "all_artist_albums",
+    "quiet_secret_lookup",
 ]
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,94 @@ _RATE_LIMIT_MARKERS = (
     "ratelimit",
     "too many requests",
 )
+
+# The free client asks a small web server for the current "secret" it needs to
+# log in to Spotify. When that server cannot be reached, the client prints a
+# red error and quietly uses a built-in secret instead -- and it prints it again
+# on the next attempt, because it does not remember that it failed. A long run
+# therefore repeats both the message and the wait. This is how long a failure is
+# remembered before trying the network again.
+SECRET_LOOKUP_RETRY_SECONDS = 15 * 60
+
+_SECRET_FAILURE_PREFIX = "failed to fetch secrets"
+
+
+def quiet_secret_lookup() -> None:
+    """
+    Stop the free Spotify client from repeating a loud, slow secret lookup.
+
+    The client (spotapi) fetches a login secret from the network. If that fails
+    it prints
+
+        Failed to fetch secrets: ... Falling back to default secret.
+
+    and carries on -- nothing is broken, and no song needs to be skipped. Two
+    things are still wrong with it: the message is alarming enough that it looks
+    like the reason a download stopped, and because the failure is not
+    remembered, every later attempt waits on the network again (up to five
+    seconds each).
+
+    This sends that one message to the log at debug level instead, and remembers
+    the failure so the following songs reuse the fallback straight away.
+
+    Safe to call more than once, and does nothing if the client is not
+    installed or has changed shape.
+    """
+
+    try:
+        # pylint: disable=import-outside-toplevel
+        import spotapi.client as spotapi_client
+        from spotapi.utils.logger import Logger as SpotapiLogger
+    except ImportError:  # pragma: no cover - spotapi is an install dependency
+        return
+
+    if getattr(spotapi_client, "_spotdl_secret_lookup_quiet", False):
+        return
+
+    original_lookup = getattr(spotapi_client, "get_latest_totp_secret", None)
+    if original_lookup is None:
+        return
+
+    failure = {"seen": False}
+
+    def route_message(message: str, **extra: Any) -> Any:
+        """Keep other client errors visible; send only this one to debug."""
+
+        if str(message).lower().startswith(_SECRET_FAILURE_PREFIX):
+            failure["seen"] = True
+            logger.debug(
+                "Login secret unavailable, using the built-in one: %s", message
+            )
+            return None
+
+        return original_error(message, **extra)
+
+    original_error = SpotapiLogger.error
+
+    def lookup_once() -> Any:
+        """Ask for the secret, remembering a failure so it is not repeated."""
+
+        failure["seen"] = False
+        result = original_lookup()
+
+        if failure["seen"]:
+            # The client does not cache a failure, so the next call would wait
+            # on the network again. Store the fallback it just returned in the
+            # cache the client already uses, so later songs get it instantly.
+            try:
+                spotapi_client._secret_cache = result  # pylint: disable=W0212
+                spotapi_client._cache_expiry = (  # pylint: disable=W0212
+                    time.time() + SECRET_LOOKUP_RETRY_SECONDS
+                )
+            except Exception:  # pylint: disable=broad-except
+                pass
+
+        return result
+
+    SpotapiLogger.error = staticmethod(route_message)
+    spotapi_client.get_latest_totp_secret = lookup_once
+    spotapi_client._spotdl_secret_lookup_quiet = True  # pylint: disable=W0212
+
 
 
 def is_rate_limit_error(error: BaseException) -> bool:
@@ -459,6 +548,9 @@ class SpotifyClient:
         if use_official_api:
             cls._instance = _init_official_spotify_client(**kwargs)
         else:
+            # Only the free client fetches a login secret from the network.
+            # Quiet its repeated warning before the first request is made.
+            quiet_secret_lookup()
             cls._instance = _init_free_spotify_client(**kwargs)
 
         cls._use_official_api = use_official_api

@@ -1,8 +1,7 @@
 # Plan
 
-1. [done] Find where YouTube errors surface — async_search_and_download swallows errors and records a string
-2. [done] Add a wait-and-retry for YouTube-side failures — spotdl/utils/retry.py; 60s then 120s, retried from pool_download
-3. [done] Find why one error spreads to every later song — One shared YoutubeDL per provider caches one extractor per site, and a failed call leaves stale state on it that every later song inherits
-4. [done] Clear yt-dlp's cached extractors after a failure — New _discard_cached_extractors(); proven old code leaked state, new code does not
-5. [done] Stop a view-count lookup from killing the song, and one bad provider from blocking the rest — get_views returns 0 on failure; search() tries every provider and keeps the real error
-6. [done] Test and compile-check — 6 new no-cascade tests + 9 retry + 10 long-list = 25 pass
+1. [done] Fix the open-files leak — Per-song downloaders closed in a finally block
+2. [done] Find where the 'Failed to fetch secrets' message comes from — spotapi, a dependency, prints it and then falls back; it never blocks a song
+3. [done] Stop that message alarming people and repeating — quiet_secret_lookup() sends it to debug and caches the failed lookup
+4. [done] Make one bad song stop cancelling the rest — asyncio.gather abandoned every later song; now return_exceptions=True records it
+5. [done] Test and compile-check — 9 new tests; 39 tests pass in total

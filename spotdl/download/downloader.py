@@ -295,8 +295,31 @@ class Downloader:
         # Create tasks list
         tasks = [self.pool_download(song) for song in songs]
 
-        # Call all task asynchronously, and wait until all are finished
-        results = list(self.loop.run_until_complete(asyncio.gather(*tasks)))
+        # Call all task asynchronously, and wait until all are finished.
+        #
+        # return_exceptions=True is what keeps one bad song from cancelling the
+        # rest: without it, a single unexpected error stopped every song after
+        # it, so a long list gave up part-way through.
+        results = list(
+            self.loop.run_until_complete(
+                asyncio.gather(*tasks, return_exceptions=True)
+            )
+        )
+
+        # An error that escaped a song is recorded here and counted as failed.
+        for song, result in zip(songs, results):
+            if isinstance(result, BaseException):
+                logger.error(
+                    "Failed to download %s: %s", song.display_name, result
+                )
+                self.errors.append(
+                    f"{song.url} - {cause_summary(result)}"
+                )
+
+        results = [
+            (song, None) if isinstance(result, BaseException) else result
+            for song, result in zip(songs, results)
+        ]
 
         # Print errors
         if self.errors:
@@ -600,6 +623,10 @@ class Downloader:
         # Initialize the progress tracker
         display_progress_tracker = self.progress_handler.get_new_tracker(song)
 
+        # Each song builds its own audio downloader below; this keeps a handle
+        # on it so it can always be closed again, even if the song fails.
+        audio_downloader: Optional[Union[AudioProvider, Piped]] = None
+
         try:
             # Create the temp folder path
             temp_folder = get_temp_path()
@@ -768,7 +795,6 @@ class Downloader:
             output_file.parent.mkdir(parents=True, exist_ok=True)
 
             # Initialize audio downloader
-            audio_downloader: Union[AudioProvider, Piped]
             if self.settings["audio_providers"][0] == "piped":
                 audio_downloader = Piped(
                     output_format=self.settings["format"],
@@ -995,3 +1021,9 @@ class Downloader:
                 f"{song.url} - {cause_summary(exception)}"
             )
             return song, None
+        finally:
+            # Hand back this song's sockets and open files. Without this a long
+            # list slowly uses up the machine's allowance and ends in
+            # "OSError: [Errno 24] Too many open files".
+            if audio_downloader is not None:
+                audio_downloader.close()

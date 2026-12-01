@@ -1,8 +1,8 @@
 {
-  "revision": 13,
+  "revision": 20,
   "brief": {
-    "question": "What keeps opening files/sockets in spotdl so that a longer run exhausts the open-file limit, and how do we fix it?",
-    "purpose": "Long downloads eventually crash with \\\"OSError: [Errno 24] Too many open files\\\", which ruins a whole run.",
+    "question": "What happens, step by step, when someone runs spotdl from the command line?",
+    "purpose": "They want to understand the whole run: entry point, metadata lookup, search, download, conversion, tagging.",
     "targets": [
       "/Users/logan/Documents/GitHub/spotify-downloader"
     ],
@@ -10,44 +10,39 @@
       "Do not run anything that hits the real YouTube or Spotify network",
       "Edit in place; change only the files this request needs",
       "Never claim a 50-song cap exists",
-      "Keep the turn-3 retry and turn-4 no-cascade behaviour working"
+      "Answer must be grounded in the real code path, not assumed"
     ],
-    "done_when": "The file-descriptor leak is found in the code and fixed, with a test proving descriptors are released as songs are processed."
+    "done_when": "A plain, accurate step-by-step of what happens on `spotdl <url>`, traced from the real entry point to the finished file."
   },
   "plan": [
     {
-      "title": "Find where YouTube errors surface",
+      "title": "Fix the open-files leak",
       "status": "done",
-      "why": "async_search_and_download swallows errors and records a string"
+      "why": "Per-song downloaders closed in a finally block"
     },
     {
-      "title": "Add a wait-and-retry for YouTube-side failures",
+      "title": "Find where the 'Failed to fetch secrets' message comes from",
       "status": "done",
-      "why": "spotdl/utils/retry.py; 60s then 120s, retried from pool_download"
+      "why": "spotapi, a dependency, prints it and then falls back; it never blocks a song"
     },
     {
-      "title": "Find why one error spreads to every later song",
+      "title": "Stop that message alarming people and repeating",
       "status": "done",
-      "why": "One shared YoutubeDL per provider caches one extractor per site, and a failed call leaves stale state on it that every later song inherits"
+      "why": "quiet_secret_lookup() sends it to debug and caches the failed lookup"
     },
     {
-      "title": "Clear yt-dlp's cached extractors after a failure",
+      "title": "Make one bad song stop cancelling the rest",
       "status": "done",
-      "why": "New _discard_cached_extractors(); proven old code leaked state, new code does not"
-    },
-    {
-      "title": "Stop a view-count lookup from killing the song, and one bad provider from blocking the rest",
-      "status": "done",
-      "why": "get_views returns 0 on failure; search() tries every provider and keeps the real error"
+      "why": "asyncio.gather abandoned every later song; now return_exceptions=True records it"
     },
     {
       "title": "Test and compile-check",
       "status": "done",
-      "why": "6 new no-cascade tests + 9 retry + 10 long-list = 25 pass"
+      "why": "9 new tests; 39 tests pass in total"
     }
   ],
   "hypotheses": [],
   "findings": [],
-  "handoff": "TURN 4 DONE: one YouTube error no longer poisons every later song.\n\nTHE PERSON ASKED: \"once we get 'AudioProviderError: YT-DLP download error -', all songs after get the same error. How do we fix this?\"\n\nROOT CAUSE (verified by running yt-dlp, not just reading):\n- spotdl/providers/audio/base.py builds ONE AudioProvider whose ONE YoutubeDL\n  handler is reused for every song. downloader.search() walks the same shared\n  self.audio_providers list for every song.\n- yt-dlp CACHES one extractor instance per site on the handler\n  (YoutubeDL.get_info_extractor(\"Youtube\") is the SAME object every call;\n  confirmed `a is b` -> True, `_ies_instances` dict exists).\n- Any attribute left on that cached extractor survives to the next song.\n  Proved: set ie._spotdl_poison, then the next get_info_extractor returns the\n  poisoned object. A call that fails half-way leaves state behind, so every\n  later song fails identically.\n- Second amplifier: get_views() called get_download_metadata() unguarded during\n  search() tie-breaking, so ONE failed view lookup aborted the whole search.\n- Third amplifier: search() called audio_provider.search() with no try/except,\n  so a raising provider skipped the remaining providers and surfaced as the\n  song's error.\n\nFIXES (all in base.py + downloader.py):\n1. NEW AudioProvider._discard_cached_extractors(): clears the handler's\n   _ies_instances dict. Called in get_download_metadata()'s except block right\n   before raising, so the next song starts from a clean extractor.\n2. get_views() now catches AudioProviderError and returns 0 (a view count only\n   ranks search results; it must not lose the song). Also data.get(\"view_count\")\n   or 0 instead of data[\"view_count\"] (KeyError if absent).\n3. downloader.search() wraps each provider call in try/except, logs and\n   CONTINUES to the next provider; remembers last_error and re-raises it at the\n   end so a refusal is not mislabelled \"No results found\". If no provider\n   raised, still raises LookupError(\"No results found ...\").\n\nTESTS: NEW tests/utils/test_no_cascade.py - 6 tests, all pass:\n  failing provider doesn't stop others; finds-nothing still = LookupError;\n  a refusal is AudioProviderError not LookupError; failed download clears\n  cached extractors (1 -> 0); next song works after one fails; missing view\n  count returns 0.\nTotals: 6 + 9 (test_retry) + 10 (test_long_lists) = 25 pass, 0 fail.\n\nVERIFICATION (offline; NO YouTube/Spotify network):\n- py_compile OK on base.py, downloader.py, retry.py, spotify.py, artist.py and\n  all three test files. `import spotdl, ...downloader, ...audio.base,\n  ...audio.youtube` OK.\n- Full-stack: pool_download with a search that raises AudioProviderError from\n  RuntimeError(\"HTTP Error 429\") then stops erroring -> 2 search attempts,\n  one retry warning. Turn-3 retry still works.\n- Old-vs-new proof: old code next song saw stale state \"HTTP Error 429\";\n  new code saw None.\n\nTRAPS:\n- pytest NOT installed, no network. Run tests via /tmp/pyshim\n  (runtests.py + pytest.py shim supporting both setattr(obj,...) and\n  setattr(\"mod.attr\",...)).\n- No ev_ ids exist (builder toolset only) -> core_finding_record impossible.\n  Do not invent one.\n- Do NOT claim a 50-song cap exists.\n- capture/, craft.json, feed.json, inbox/, investigation.cany/ are Craft\n  Anything's records - untracked, must NOT be touched or deleted.\n- Remaining >88-char lines in downloader.py (224, 269, 607, 878, 888) and\n  base.py:267 are all PRE-EXISTING (checked each).\n- _ies_instances is yt-dlp private API; guarded with getattr + isinstance so a\n  future yt-dlp without it cannot crash.\n- My first attempt gated the re-raise on is_transient_error(last_error); that\n  FAILED a test because a bare AudioProviderError with no __cause__ has no\n  transient marker. Now any provider exception is re-raised. is_transient_error\n  is still imported and still used at line ~418 by pool_download.\n\nNEXT (optional): retry playlist/album METADATA calls; expose the pause as\n--retry-delay (retry_delays() already reads constants at call time).",
-  "updated": "2026-12-01T17:22:47Z"
+  "handoff": "TURN 7 DONE: \"Failed to fetch secrets\" explained AND fixed; plus a real bug found\nwhile checking \"not trying to skip to next song\".\n\nTWO SEPARATE THINGS — do not conflate them:\nA) The message is NOT from spotdl. It comes from the dependency spotapi\n   (spotapi/client.py -> Logger.error in spotapi/utils/logger.py). It's printed\n   when spotapi cannot download the Spotify login secret from\n   code.thetadev.de. spotapi then uses a built-in fallback secret and carries on.\n   VERIFIED: in spotapi/client.py the `raise` sits INSIDE an except block inside\n   get_latest_totp_secret, so it never propagates. Reproduced the person's exact\n   DNS failure: get_latest_totp_secret() RETURNS a fallback and generate_totp()\n   still yields usable codes. So it was never what stopped a song — but it does\n   look like the cause, which is why they thought so.\n   Two real annoyances though, both measured: (1) it prints at error level, and\n   (2) a failed lookup is NOT cached, so EVERY song re-hit the network\n   (measured: 4 lookups = 4 network attempts, 5s timeout each).\n\nB) THE ACTUAL \"not trying to skip to next song\" BUG, found and fixed this turn:\n   download_multiple_songs() did\n     results = list(self.loop.run_until_complete(asyncio.gather(*tasks)))\n   WITHOUT return_exceptions=True. So one song raising cancelled every song\n   after it. Reproduced before the fix: 4 songs, the 2nd failed ->\n   AudioProviderError propagated out and the last 2 were never attempted.\n\nCHANGES:\n1. spotdl/utils/spotify.py\n   - NEW quiet_secret_lookup(), exported in __all__.\n     * Sets spotapi's Logger.error to a small router: only a message starting\n       \"failed to fetch secrets\" (case-insensitive) goes to logger.debug; every\n       other client error is passed through to the ORIGINAL handler unchanged.\n     * Wraps spotapi_client.get_latest_totp_secret: if the router saw the\n       failure, it stores the returned fallback into spotapi's own\n       _secret_cache and sets _cache_expiry = now + SECRET_LOOKUP_RETRY_SECONDS\n       (15 min), so later songs reuse it instantly instead of waiting.\n     * Idempotent via a _spotdl_secret_lookup_quiet flag; returns quietly on\n       ImportError or if the function is missing (dependency may change shape).\n     * NEW constant SECRET_LOOKUP_RETRY_SECONDS = 15*60.\n   - Called from SpotifyClient.init() in the FREE branch, just before\n     _init_free_spotify_client (only the free client fetches that secret).\n   - MEASURED AFTER FIX: 6 generate_totp() calls -> 1 network attempt, 0 red\n     messages, codes still produced.\n2. spotdl/download/downloader.py\n   - gather(..., return_exceptions=True).\n   - Then a loop over zip(songs, results): any BaseException result is logged,\n     appended to self.errors as f\"{song.url} - {cause_summary(result)}\", and\n     replaced with (song, None) so the summary code below still works.\n   - VERIFIED AFTER FIX: 4 songs with #2 failing -> all 4 attempted,\n     errors == ['u_bad - AudioProviderError: YT-DLP download error - x'].\n\nTESTS: NEW tests/utils/test_secret_lookup.py (5) and\ntests/utils/test_failed_song_continues.py (4). Running total 39:\n  open_files 5, no_cascade 6, retry 9, long_lists 10, secret_lookup 5,\n  failed_song_continues 4. All pass. py_compile + imports OK. No line >88 in\n  anything I touched.\n\nTRAPS / HOW I GOT HERE:\n- pytest is NOT installed; use /tmp/pyshim/runtests.py. The shim does NOT support\n  `raising=` on monkeypatch.setattr, NOR `yield` fixtures. Both bit me; write\n  tests with plain fixtures that `return`, and setattr guarded by hasattr().\n- downloader unit tests need: real event loop set via asyncio.set_event_loop AND\n  assigned to d.loop; settings as a dict subclass with __missing__ (needs\n  archive, m3u, save_file, print_errors, save_errors, fetch_albums).\n- `git status` with filters is REFUSED (consent_required) because of Craft\n  Anything's own records. Don't retry; don't touch capture/, craft.json,\n  feed.json, inbox/, investigation.cany/.\n- No ev_ ids exist -> core_finding_record cannot be used. Never invent one.\n- Do NOT claim a 50-song cap exists.\n- Turn 3 retry, turn 4 no-cascade, turn 5 close(), and turn 6 docs must all stay.\n- HEAD was 01e656c7 \"Harden long-list downloads and retries\" before this turn's\n  edits (spotify.py + downloader.py + 2 new test files are uncommitted).\n\nNEXT (optional): the 15-minute window means a genuinely restored network is\nonly retried after it expires (or restart) — a --refresh-secret escape hatch\ncould help; retry playlist/album METADATA calls; expose --retry-delay.",
+  "updated": "2026-12-01T18:15:18Z"
 }
