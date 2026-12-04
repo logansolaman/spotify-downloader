@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 
 from spotdl._version import __version__
+from spotdl.download.downloader import Downloader
 from spotdl.types.album import Album
 from spotdl.types.artist import Artist
 from spotdl.types.options import DownloaderOptionalOptions, DownloaderOptions
@@ -76,7 +77,9 @@ def _queue_worker() -> QueueWorker:
     if existing is not None:
         return existing
 
-    worker = QueueWorker(_queue())
+    worker = QueueWorker(
+        _queue(), make_downloader=lambda: Downloader(app_state.downloader_settings)
+    )
     app_state.queue_worker = worker
 
     return worker
@@ -193,6 +196,14 @@ async def shutdown_event():
         sessions_dir = Path(get_spotdl_path(), "web/sessions")
         if sessions_dir.exists():
             shutil.rmtree(sessions_dir)
+
+
+@router.on_event("startup")
+async def startup_event():
+    """Resume queued jobs that were waiting when the server stopped."""
+
+    if _queue().next_pending() is not None:
+        _queue_worker().start()
 
 
 @router.get("/api/queue")

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -9,6 +10,7 @@ from spotdl.types.options import DownloaderOptions
 from spotdl.utils import web as web_utils
 from spotdl.utils.arguments import create_parser
 from spotdl.utils.config import DOWNLOADER_OPTIONS
+from spotdl.utils.queue import DownloadQueue
 from spotdl.utils.web import WEB_EDITABLE_SETTINGS, Client, app_state
 from spotdl.web import api
 
@@ -57,6 +59,39 @@ def test_editable_settings_are_valid_options():
 
     assert WEB_EDITABLE_SETTINGS <= dests
     assert WEB_EDITABLE_SETTINGS <= set(DOWNLOADER_OPTIONS)
+
+
+def test_queue_worker_uses_web_downloader_settings(monkeypatch, tmp_path):
+    created = {}
+    settings = app_state.downloader_settings
+
+    def fake_downloader(downloader_settings):
+        created["settings"] = downloader_settings
+        return SimpleNamespace(settings=downloader_settings)
+
+    monkeypatch.setattr(
+        app_state, "queue", DownloadQueue(tmp_path / "queue.json"), raising=False
+    )
+    monkeypatch.setattr(app_state, "queue_worker", None, raising=False)
+    monkeypatch.setattr(api, "Downloader", fake_downloader)
+
+    worker = api._queue_worker()
+    worker._make_downloader()
+
+    assert created["settings"] is settings
+
+
+@pytest.mark.parametrize("has_pending", [True, False])
+async def test_startup_resumes_pending_queue_jobs(monkeypatch, has_pending):
+    queue = Mock()
+    queue.next_pending.return_value = object() if has_pending else None
+    worker = Mock()
+    monkeypatch.setattr(api, "_queue", lambda: queue)
+    monkeypatch.setattr(api, "_queue_worker", lambda: worker)
+
+    await api.startup_event()
+
+    assert worker.start.call_count == int(has_pending)
 
 
 @pytest.mark.parametrize(

@@ -16,7 +16,11 @@ from uvicorn import Config, Server
 
 from spotdl._version import __version__
 from spotdl.types.options import DownloaderOptions, WebOptions
-from spotdl.utils.config import get_spotdl_path, get_web_ui_path
+from spotdl.utils.config import (
+    DOWNLOADER_OPTIONS,
+    get_spotdl_path,
+    get_web_ui_path,
+)
 from spotdl.utils.logging import NAME_TO_LEVEL
 from spotdl.utils.web import (
     ALLOWED_ORIGINS,
@@ -32,6 +36,15 @@ __all__ = ["web"]
 logger = logging.getLogger(__name__)
 
 
+def _set_default_music_output(downloader_settings: DownloaderOptions) -> None:
+    """Put the web UI's default output template in the user's Music folder."""
+
+    if downloader_settings["output"] == DOWNLOADER_OPTIONS["output"]:
+        downloader_settings["output"] = str(
+            Path.home() / "Music" / DOWNLOADER_OPTIONS["output"]
+        )
+
+
 def web(web_settings: WebOptions, downloader_settings: DownloaderOptions):
     """
     Run the web server.
@@ -40,6 +53,8 @@ def web(web_settings: WebOptions, downloader_settings: DownloaderOptions):
     - web_settings: Web server settings.
     - downloader_settings: Downloader settings.
     """
+
+    _set_default_music_output(downloader_settings)
 
     # Apply the fix for mime types
     fix_mime_types()
@@ -68,6 +83,7 @@ def web(web_settings: WebOptions, downloader_settings: DownloaderOptions):
         title="spotDL",
         description="Download music from Spotify",
         version=__version__,
+        telemetry={"logs": False},
         dependencies=[Depends(get_current_state)],
     )
 
@@ -126,9 +142,8 @@ def web(web_settings: WebOptions, downloader_settings: DownloaderOptions):
         )
     else:
         logger.info(
-            "Files are stored in current directory "
-            "to save them to temporary directory "
-            "disable the `web_use_output_dir` option "
+            "Files are stored using output template: %s",
+            downloader_settings["output"],
         )
 
     logger.info("Starting web server \n")
