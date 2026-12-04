@@ -371,7 +371,7 @@ DOWNLOADER_OPTIONS: DownloaderOptions = {
 }
 
 WEB_OPTIONS: WebOptions = {
-    "web_use_output_dir": True,
+    "web_use_output_dir": False,
     "port": 8800,
     "host": "localhost",
     "keep_alive": False,

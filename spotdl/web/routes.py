@@ -16,12 +16,12 @@ from fastapi import APIRouter, Request
 from fastapi.templating import Jinja2Templates
 
 from spotdl._version import __version__
-from spotdl.download.downloader import AUDIO_PROVIDERS, LYRICS_PROVIDERS, Downloader
+from spotdl.download.downloader import AUDIO_PROVIDERS, LYRICS_PROVIDERS
 from spotdl.types.song import Song
 from spotdl.utils.config import get_spotdl_path
 from spotdl.utils.ffmpeg import FFMPEG_FORMATS
 from spotdl.utils.search import get_search_results
-from spotdl.utils.queue import DownloadQueue, QueueError, QueueJob
+from spotdl.utils.queue import DownloadQueue, QueueError
 from spotdl.utils.queue_worker import QueueWorker
 from spotdl.utils.web import Client, app_state, validate_search_term
 from spotdl.web.utils import Signals, datastar_response, handle_signals
@@ -61,22 +61,10 @@ def get_queue_worker() -> QueueWorker:
     if existing is not None:
         return existing
 
-    worker = QueueWorker(
-        get_queue(),
-        make_downloader=lambda: Downloader(app_state.downloader_settings),
-    )
+    worker = QueueWorker(get_queue())
     app_state.queue_worker = worker
 
     return worker
-
-
-def _enqueue_url(url: str) -> QueueJob:
-    """Add a Spotify URL to the queue and ensure its worker is running."""
-
-    job = get_queue().add(url=url)
-    get_queue_worker().start()
-
-    return job
 
 
 # PATHS
@@ -192,16 +180,14 @@ async def handle_get_client_search(datastar_signals: ReadSignals):
     is_valid_url = validate_search_term(signals.search_term)
 
     if is_valid_url:
-        job = _enqueue_url(signals.search_term)
+        # redirect client to downloads page
         app_state.logger.info(
-            "[%s] Queued %s as %s",
-            signals.client_id,
-            signals.search_term,
-            job.job_id,
+            f"[{signals.client_id}] Valid URL detected, redirecting to downloads..."
         )
-        yield SSE.redirect("/queue")
-
-        return
+        yield SSE.redirect("/downloads")
+        signals.song_url = signals.search_term
+        async for update in gen_download(signals):
+            yield update
 
     songs = get_search_results(signals.search_term)
     yield SSE.patch_elements(
@@ -473,12 +459,15 @@ async def handle_post_client_queue_add(datastar_signals: ReadSignals):
         return
 
     try:
-        job = _enqueue_url(url)
+        job = get_queue().add(url=url)
     except QueueError as error:
         yield SSE.patch_elements(
             f'<p id="queue-add-status" class="text-sm text-error">{error}</p>'
         )
         return
+
+    # Make sure something is working through the queue.
+    get_queue_worker().start()
 
     app_state.logger.info("Queued %s as %s", url, job.job_id)
 

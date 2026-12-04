@@ -1,14 +1,12 @@
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
 from spotdl.types.options import DownloaderOptions
 from spotdl.utils import web as web_utils
 from spotdl.utils.config import DOWNLOADER_OPTIONS
-from spotdl.utils.queue import QueueJob
 from spotdl.utils.web import Client, app_state
 from spotdl.web import routes
 
@@ -131,30 +129,3 @@ def test_post_settings_without_settings_keeps_settings(client):
 
     assert "settings-is-saved" in response
     assert client.downloader_settings == original
-
-
-def test_search_url_is_queued_and_redirects(monkeypatch):
-    url = "https://open.spotify.com/playlist/example"
-    job = QueueJob(url=url)
-    enqueue = Mock(return_value=job)
-    monkeypatch.setattr(routes, "validate_search_term", lambda _: True)
-    monkeypatch.setattr(routes, "_enqueue_url", enqueue)
-    monkeypatch.setattr(
-        routes,
-        "get_search_results",
-        lambda _: pytest.fail("Spotify URLs must not fall through to search"),
-    )
-
-    async def run():
-        response = await routes.handle_get_client_search(
-            {"client_id": "test-client", "search_term": url}
-        )
-        return "".join(
-            chunk if isinstance(chunk, str) else chunk.decode()
-            async for chunk in response.body_iterator
-        )
-
-    response = asyncio.run(run())
-
-    enqueue.assert_called_once_with(url)
-    assert "/queue" in response

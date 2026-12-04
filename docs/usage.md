@@ -230,17 +230,8 @@ spotdl web
 
 ### Download Location
 
-By default, the web UI saves downloads in your `~/Music` folder, using the
-`{artists} - {title}.{output-ext}` filename format. To choose another location or
-format, pass `--output`, for example:
-
-```bash
-spotdl web --output "$HOME/Downloads/{artists} - {title}.{output-ext}"
-```
-
-The web UI uses the output directory by default, so downloads remain there after
-you stop the server. If an existing `config.json` still sets
-`"web_use_output_dir": false`, change it to `true` to use this default.
+By default, the web UI downloads files to a special directory, to overwrite this behavior
+add option `--web-use-output-dir`, which will make output directory follow `--output`
 
 ### The download queue
 
