@@ -70,6 +70,19 @@ As common issues or questions are encountered solutions will be added to this gu
     | `HTTP Error 403: Forbidden` | YouTube refused the media address it just handed out | retried once automatically; usually succeeds on the second try |
     | `Video unavailable`, `Private video`, `members-only`, `age-restricted` | the video itself cannot be played without an account | nothing to fix; spotDL records it and carries on to the next song |
     | `Requested format is not available` | no downloadable audio stream exists for that video | usually permanent; try another song or a newer spotDL |
+    | `Failed to complete request.` (in `Error occurred while reinitializing song`) | the song's Spotify details could not be fetched | retried with a short pause; if every song says it, Spotify is refusing your connection — wait a few minutes before starting again |
+
+    A run can look like one failure after another. Two things used to make that
+    worse than it needed to be, and both are fixed:
+
+    - The metadata lookup retried with no pause at all, so a momentary refusal
+      used up every attempt in an instant. It now waits 1, 2, 4 seconds between
+      tries.
+    - The downloader waited between attempts while still holding its place in
+      the download pool. A few songs waiting meant every slot was asleep and
+      nothing else could run, so the errors arrived in a solid block. The wait
+      now happens outside the pool, so a song that is waiting does not hold up
+      the songs behind it.
 
     This can also happen when Deno is not installed. spotDL uses yt-dlp for
     YouTube downloads, and some videos require Deno to download successfully,

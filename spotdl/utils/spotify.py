@@ -20,6 +20,7 @@ from spotipy.oauth2 import SpotifyClientCredentials, SpotifyOAuth
 from SpotipyFree import Spotify as FreeSpotify
 
 from spotdl.utils.config import get_cache_path, get_spotify_cache_path
+from spotdl.utils.retry import retry_backoff
 
 __all__ = [
     "SpotifyError",
@@ -438,6 +439,15 @@ class _OfficialSpotifyClient(Spotify):
                 retries -= 1
                 if retries <= 0:
                     raise exc
+
+                # Pause before asking again. Without this the attempts went
+                # back to back, so when Spotify was throttling or refusing the
+                # connection every song failed instantly and the errors came
+                # out as one solid block. A pause is what lets that clear so
+                # the songs after it can go through.
+                time.sleep(
+                    retry_backoff(self.max_retries - retries)  # type: ignore
+                )
 
         if use_cache and cache_key is not None:
             self.cache[cache_key] = response

@@ -431,56 +431,59 @@ class Downloader:
             limited by the semaphore.
         """
 
-        # tasks that cannot acquire semaphore will wait here until it's free
-        # only certain amount of tasks can acquire the semaphore at the same time
-        async with self.semaphore:
-            # A long list asks YouTube for a lot in a short time. When it starts
-            # refusing ("try again later", a bot check, a 429), the song is not
-            # gone: wait and ask again instead of throwing the song away.
-            delays = retry_delays()
-            prefix = f"{song.url} - "
+        # A long list asks YouTube for a lot in a short time. When it starts
+        # refusing ("try again later", a bot check, a 429), the song is not
+        # gone: wait and ask again instead of throwing the song away.
+        delays = retry_delays()
+        prefix = f"{song.url} - "
 
-            for attempt in range(len(delays) + 1):
+        # Each attempt takes a turn in the pool, and only the attempt itself
+        # holds a turn. The waiting between attempts happens OUTSIDE the
+        # semaphore on purpose: holding a turn while sleeping meant that a few
+        # failing songs could occupy every slot, so with the default four
+        # threads nothing else ran and the errors arrived in a solid block.
+        for attempt in range(len(delays) + 1):
+            async with self.semaphore:
                 outcome = await self.async_search_and_download(song)
 
-                if outcome[1] is not None:
-                    return outcome
+            if outcome[1] is not None:
+                return outcome
 
-                # async_search_and_download reports a failure by recording a
-                # message and returning no path. Several songs are in flight at
-                # once, so this song's own message is found by its url.
-                failure = None
-                for index in range(len(self.errors) - 1, -1, -1):
-                    if self.errors[index].startswith(prefix):
-                        failure = self.errors[index]
-                        failure_index = index
-                        break
+            # async_search_and_download reports a failure by recording a
+            # message and returning no path. Several songs are in flight at
+            # once, so this song's own message is found by its url.
+            failure = None
+            for index in range(len(self.errors) - 1, -1, -1):
+                if self.errors[index].startswith(prefix):
+                    failure = self.errors[index]
+                    failure_index = index
+                    break
 
-                # No message at all means the song was skipped on purpose
-                if failure is None:
-                    return outcome
+            # No message at all means the song was skipped on purpose
+            if failure is None:
+                return outcome
 
-                if attempt == len(delays) or not is_transient_error(failure):
-                    return outcome
+            if attempt == len(delays) or not is_transient_error(failure):
+                return outcome
 
-                delay = delays[attempt]
-                logger.warning(
-                    "%s failed (%s), waiting %.0fs before trying again "
-                    "(attempt %d of %d)",
-                    song.display_name,
-                    failure,
-                    delay,
-                    attempt + 1,
-                    len(delays) + 1,
-                )
-                await asyncio.sleep(delay)
+            delay = delays[attempt]
+            logger.warning(
+                "%s failed (%s), waiting %.0fs before trying again "
+                "(attempt %d of %d)",
+                song.display_name,
+                failure,
+                delay,
+                attempt + 1,
+                len(delays) + 1,
+            )
+            await asyncio.sleep(delay)
 
-                # Drop the earlier message: this attempt will record its own, so
-                # a retried song is not counted as failed more than once.
-                if failure_index < len(self.errors):
-                    del self.errors[failure_index]
+            # Drop the earlier message: this attempt will record its own, so
+            # a retried song is not counted as failed more than once.
+            if failure_index < len(self.errors):
+                del self.errors[failure_index]
 
-            return song, None
+        return song, None
 
     def search(self, song: Song) -> str:
         """

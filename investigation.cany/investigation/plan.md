@@ -11,4 +11,7 @@
 9. [done] Add the queue page and endpoints to the portal — /queue page, queue + queue-panel templates, /client/queue routes and /api/queue JSON endpoints, navbar link
 10. [done] Remember which playlists are downloaded and what is missing — PlaylistRecord keeps every song address and which came back, so 42/57 and complete are known
 11. [done] Reject addresses that are not Spotify links — Verified live: 'notarealurl' was accepted, now 400 with a plain message
-12. [done] Test, compile and run the portal for real — 20 new tests (71 total, all pass); compileall OK; real localhost server served the page and every endpoint
+12. [done] Stop a retry sleep from holding the whole download pool — pool_download slept inside `async with self.semaphore`; a few failing songs occupied all 4 slots so nothing else ran. Sleep moved outside the slot.
+13. [done] Make the metadata lookup pause between attempts — spotify.py retried Timeout/ConnectionError back to back with no sleep; added retry_backoff (1s, 2s, 4s, capped 30s)
+14. [done] Prove the cascade fix with tests that fail without it — 6 new tests; reverted the semaphore fix and 3 failed, restored and all pass. 77 total.
+15. [done] Test, compile and build-check — 77 tests pass, compileall OK, imports OK, CLI 4.6.0

@@ -104,6 +104,39 @@ If you want to install Deno system-wide instead, follow the
 
 ## Usage
 
+### Starting the app
+
+spotDL is run from a terminal (command line). There is no separate installer
+step and nothing to click - downloading a song is one command:
+
+```sh
+spotdl [urls]
+```
+
+For example, to grab a whole playlist:
+
+```sh
+spotdl 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M'
+```
+
+If your terminal says `spotdl: command not found`, the package is installed but
+not on your PATH. Use the module form instead, which works wherever the package
+is installed:
+
+```sh
+python -m spotdl [urls]
+```
+
+To get a browser page instead of typing commands (with a queue, a list of what
+finished, and which playlists are already downloaded), start the web UI:
+
+```sh
+spotdl web
+```
+
+Then open the address it prints - by default <http://localhost:8800>. Add
+`--port 9000` to use a different port. Press `Ctrl+C` in the terminal to stop it.
+
 Using SpotDL without options:
 
 ```sh

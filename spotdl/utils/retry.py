@@ -18,6 +18,7 @@ __all__ = [
     "cause_summary",
     "error_text",
     "is_transient_error",
+    "retry_backoff",
     "retry_delays",
 ]
 
@@ -223,3 +224,38 @@ def retry_delays(
         backoff = TRANSIENT_RETRY_BACKOFF
 
     return [base_delay * (backoff**index) for index in range(max(attempts - 1, 0))]
+
+
+def retry_backoff(
+    attempt: int,
+    base_delay: Optional[float] = None,
+    backoff: Optional[float] = None,
+    max_delay: float = 30.0,
+) -> float:
+    """
+    A shorter pause for the metadata lookup's own quick retries.
+
+    The downloader waits a long time between attempts (a minute or more),
+    because a video has to be re-fetched. The metadata lookup inside one song
+    is a single HTTP request that failed on the way out, so retrying it should
+    be quick: the point is to space the attempts out enough that a momentary
+    refusal clears, not to make the person wait.
+
+    ### Arguments
+    - attempt: Which retry this is, counting from 1.
+    - base_delay: Seconds before the first retry.
+    - backoff: How much longer each later pause is.
+    - max_delay: The longest pause, so a bigger retry count stays quick.
+
+    ### Returns
+    - The number of seconds to wait.
+    """
+
+    if base_delay is None:
+        base_delay = 1.0
+    if backoff is None:
+        backoff = 2.0
+
+    delay = base_delay * (backoff ** max(attempt - 1, 0))
+
+    return min(delay, max_delay)
