@@ -227,9 +227,9 @@ async def handle_get_client_downloads(datastar_signals: ReadSignals):
         await asyncio.sleep(1)
 
 
-@router.get("/client/settings")
+@router.post("/client/settings/reset")
 @datastar_response
-async def handle_get_client_settings(datastar_signals: ReadSignals):
+async def handle_post_client_settings_reset(datastar_signals: ReadSignals):
     """
     Handle the retrieval of client settings.
     """
@@ -520,9 +520,9 @@ async def handle_post_client_queue_clear(datastar_signals: ReadSignals):  # pyli
     )
 
 
-@router.get("/client/component/settings-content")
+@router.post("/client/component/settings-content")
 @datastar_response
-async def handle_get_client_component_settings(datastar_signals: ReadSignals):
+async def handle_post_client_component_settings(datastar_signals: ReadSignals):
     """
     Handle the request for the client settings component.
     """

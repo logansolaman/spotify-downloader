@@ -69,6 +69,7 @@ def web(web_settings: WebOptions, downloader_settings: DownloaderOptions):
         description="Download music from Spotify",
         version=__version__,
         dependencies=[Depends(get_current_state)],
+        telemetry={"logs": False},
     )
 
     app_state.api.include_router(api.router)

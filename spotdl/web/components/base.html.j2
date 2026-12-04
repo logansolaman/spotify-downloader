@@ -61,7 +61,7 @@
 
         <!-- Settings -->
         <span id="component-settings"
-            data-on-signal-patch="@get('/client/component/settings-content'); localStorage.setItem('client_id', $client_id);"
+            data-on-signal-patch="localStorage.setItem('client_id', $client_id)"
             data-on-signal-patch-filter="{include: /client_id/}">
         </span>
         <dialog id="settings_modal" class="modal">
